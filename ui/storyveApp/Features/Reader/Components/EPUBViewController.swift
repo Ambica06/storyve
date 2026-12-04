@@ -14,14 +14,16 @@ final class EPUBViewController: UIViewController {
     private let book: Book
     private let modelContext: ModelContext
     private var navigator: EPUBNavigatorViewController?
+    private var preferences: ReadingPreferences
 
     private(set) var publication: Publication?
     var onPublicationLoaded: ((Publication) -> Void)?
     var onLoadFailed: ((Error) -> Void)?
 
-    init(book: Book, modelContext: ModelContext) {
+    init(book: Book, modelContext: ModelContext, preferences: ReadingPreferences) {
         self.book = book
         self.modelContext = modelContext
+        self.preferences = preferences
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -31,7 +33,7 @@ final class EPUBViewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = .black
+        view.backgroundColor = preferences.pageBackgroundColor
         openBook()
     }
 
@@ -52,7 +54,11 @@ final class EPUBViewController: UIViewController {
                 // An unreadable saved position shouldn't stop the book opening; start from the beginning instead.
                 let initialLocation = book.locatorJSON.flatMap { try? Locator(jsonString: $0) }
 
-                let navigator = try EPUBNavigatorViewController(publication: publication, initialLocation: initialLocation)
+                let navigator = try EPUBNavigatorViewController(
+                    publication: publication,
+                    initialLocation: initialLocation,
+                    config: .init(preferences: preferences.epubPreferences)
+                )
                 navigator.delegate = self
                 self.navigator = navigator
 
@@ -79,6 +85,15 @@ final class EPUBViewController: UIViewController {
                 onLoadFailed?(error)
             }
         }
+    }
+
+    /// Applies new appearance settings. Before the navigator exists they're
+    /// kept and used when it's created.
+    func apply(_ preferences: ReadingPreferences) {
+        guard preferences != self.preferences else { return }
+        self.preferences = preferences
+        view.backgroundColor = preferences.pageBackgroundColor
+        navigator?.submitPreferences(preferences.epubPreferences)
     }
 
     func navigate(to link: Link) {

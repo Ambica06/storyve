@@ -19,6 +19,8 @@ struct ReaderView: View {
     @State private var loadFailed = false
     @State private var navigationRequest: ReaderNavigationRequest?
     @State private var showingContents = false
+    @State private var showingAppearance = false
+    @State private var preferences = ReadingPreferences.load()
 
     init(book: Book) {
         self.book = book
@@ -36,31 +38,46 @@ struct ReaderView: View {
 
     var body: some View {
         ZStack {
-            Color.black
+            Color(uiColor: preferences.pageBackgroundColor)
                 .ignoresSafeArea()
 
             EPUBReaderContainer(
                 book: book,
+                preferences: preferences,
                 navigationRequest: navigationRequest,
                 onPublicationLoaded: { publication = $0 },
                 onLoadFailed: { _ in loadFailed = true }
             )
 
-            if loadFailed {
-                ContentUnavailableView(
-                    "Couldn't Open Book",
-                    systemImage: "exclamationmark.triangle",
-                    description: Text("This book's file may be missing or damaged.")
-                )
-                .environment(\.colorScheme, .dark)
-            } else if publication == nil {
-                ProgressView()
-                    .tint(.white)
+            Group {
+                if loadFailed {
+                    ContentUnavailableView(
+                        "Couldn't Open Book",
+                        systemImage: "exclamationmark.triangle",
+                        description: Text("This book's file may be missing or damaged.")
+                    )
+                } else if publication == nil {
+                    ProgressView()
+                }
             }
+            // The spinner and error sit on the page, so they follow its theme.
+            .environment(\.colorScheme, pageColorScheme)
         }
         .navigationBarTitleDisplayMode(.inline)
+        // The reader's top bar takes the page color so the theme fills the whole screen.
+        .toolbarBackground(Color(uiColor: preferences.pageBackgroundColor), for: .navigationBar)
+        .toolbarBackground(.visible, for: .navigationBar)
+        .toolbarColorScheme(pageColorScheme, for: .navigationBar)
         .toolbar {
             if publication != nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        showingAppearance = true
+                    } label: {
+                        Image(systemName: "textformat.size")
+                    }
+                    .accessibilityLabel("Appearance")
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         showingContents = true
@@ -89,6 +106,18 @@ struct ReaderView: View {
                 }
             }
         }
+        .sheet(isPresented: $showingAppearance) {
+            ReadingAppearanceView(preferences: $preferences)
+                // Half height keeps the page visible, so changes can be previewed live.
+                .presentationDetents([.medium])
+        }
+        .onChange(of: preferences) {
+            preferences.save()
+        }
+    }
+
+    private var pageColorScheme: ColorScheme {
+        preferences.theme == .dark ? .dark : .light
     }
 
     /// Compares positions rather than serialized JSON: re-serializing a locator

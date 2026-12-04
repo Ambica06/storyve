@@ -24,6 +24,7 @@ struct ReaderNavigationRequest {
 
 struct EPUBReaderContainer: UIViewControllerRepresentable {
     let book: Book
+    let preferences: ReadingPreferences
     let navigationRequest: ReaderNavigationRequest?
     let onPublicationLoaded: (Publication) -> Void
     let onLoadFailed: (Error) -> Void
@@ -39,13 +40,15 @@ struct EPUBReaderContainer: UIViewControllerRepresentable {
     }
 
     func makeUIViewController(context: Context) -> EPUBViewController {
-        let controller = EPUBViewController(book: book, modelContext: modelContext)
+        let controller = EPUBViewController(book: book, modelContext: modelContext, preferences: preferences)
         controller.onPublicationLoaded = onPublicationLoaded
         controller.onLoadFailed = onLoadFailed
         return controller
     }
 
     func updateUIViewController(_ uiViewController: EPUBViewController, context: Context) {
+        uiViewController.apply(preferences)
+
         guard let request = navigationRequest,
               request.id != context.coordinator.lastHandledRequestID
         else { return }

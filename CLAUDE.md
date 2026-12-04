@@ -65,6 +65,7 @@ All EPUB parsing and rendering goes through the **Readium Swift Toolkit** (`http
 - **Persistence (SwiftData).** The container is configured once, in `App/StoryveApp.swift`; register any new `@Model` in its `Schema`. Models live in `Persistence/`:
   - `Book`: title, author, `epubPath`/`coverPath`, reading `progress`, `locatorJSON` (last reading position, a serialized Readium `Locator`), `createdAt`.
   - `Bookmark`: `bookId` (references `Book.id` by value, not a SwiftData relationship), `locatorJSON`, optional `title`, `createdAt`.
+- **Reading appearance.** `Persistence/ReadingPreferences.swift` is a plain `Codable` struct (theme, font size, font family, line spacing), saved as JSON in `UserDefaults` and shared by every book; it isn't a SwiftData model. It has no Readium types; `Features/Reader/Components/ReadingPreferences+Readium.swift` maps it to Readium's `EPUBPreferences`. `ReaderView` owns it, `ReadingAppearanceView` edits it, and `EPUBViewController.apply(_:)` submits changes live to the navigator. Choosing a line spacing turns Readium's `publisherStyles` off, because Readium ignores `lineHeight` while the book's own styles are on.
 - **Stored paths are relative.** `epubPath` and `coverPath` are relative to the Books directory (e.g. `<uuid>/file.epub`), because the app container's UUID changes across reinstalls and updates and breaks absolute paths. ALWAYS resolve them with `EPUBService.shared.resolveBooksPath(_:)`. NEVER read `book.epubPath`/`book.coverPath` directly as a filesystem path or store an absolute path.
 - **Import flow.** `LibraryView` shows a `.fileImporter` for `.epub` (the system's `UTType.epub`). `Services/EPUB/EPUBService.swift`:
   1. copies the picked file into a per-book UUID folder under Application Support
@@ -86,23 +87,23 @@ ui/storyveApp/
 ├── Features/<Feature>/   # e.g. Library, Reader
 │   ├── Views/            # SwiftUI screens
 │   └── Components/       # feature-specific pieces, incl. UIKit bridges
-├── Persistence/          # SwiftData @Model types
+├── Persistence/          # SwiftData @Model types and other saved state (ReadingPreferences)
 ├── Services/<Area>/      # non-UI logic, e.g. Services/EPUB
 └── Shared/
     ├── Components/       # UI used by more than one feature (e.g. BookCard)
     └── Extensions/       # cross-cutting extensions (create when needed)
 ```
 
-- **Dark-only UI.** Current views hardcode `Color.black` backgrounds and white/gray foregrounds rather than semantic/system colors, and don't adapt to light mode. Match this until theme settings land; adding light-mode support is a product decision for the user.
+- **Dark-only UI.** App screens hardcode `Color.black` backgrounds and white/gray foregrounds rather than semantic/system colors, and don't adapt to light mode. The reader's light/dark/sepia theme applies **only to the reader screen**: the page, the area around it, and the reader's top bar (decided by the user). The library and sheets, including the reader's Contents and Appearance sheets, stay dark. Changing that is a product decision for the user.
 - Keep Readium and UIKit details inside `Services/` and the reader's `Components/`. SwiftUI views shouldn't import Readium directly when a service can hide it.
 
 ### Current state vs. product spec
 
 The PRD describes a much larger feature set than exists in code. Phases 2–4 cover whole-book scene analysis against a backend, in-reader scene highlighting, tap-to-visualize AI image generation, and image caching/overlay UI.
 
-**Built (Phase 1):** EPUB import, library grid, basic EPUB rendering and navigation, reading-position persistence, table of contents, bookmarks.
+**Built (Phase 1):** EPUB import, library grid, basic EPUB rendering and navigation, reading-position persistence, table of contents, bookmarks, font/theme settings.
 
-**Not built:** font/theme settings (the last Phase 1 gap), any networking layer, scene highlighting, image generation.
+**Not built:** PRD 3.2 library extras (deleting books, a New/Reading/Finished status, book description, import via AirDrop or the share sheet), any networking layer, scene highlighting, image generation.
 
 ### Architecture decisions log
 
