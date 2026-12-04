@@ -19,61 +19,57 @@ struct LibraryView: View {
     ]
     
     var body: some View {
-        
-        NavigationStack {
+        ZStack {
             
-            ZStack {
+            Color.black
+                .ignoresSafeArea()
+            
+            if books.isEmpty {
                 
-                Color.black
-                    .ignoresSafeArea()
+                emptyState
                 
-                if books.isEmpty {
+            } else {
+                
+                ScrollView {
                     
-                    emptyState
-                    
-                } else {
-                    
-                    ScrollView {
+                    LazyVGrid(
+                        columns: columns,
+                        spacing: 28
+                    ) {
                         
-                        LazyVGrid(
-                            columns: columns,
-                            spacing: 28
-                        ) {
-                            
-                            ForEach(books) { book in
-                                NavigationLink {
-                                    ReaderView(book: book)
-                                } label: {
-                                    BookCard(book: book)
-                                }
+                        ForEach(books) { book in
+                            NavigationLink {
+                                ReaderView(book: book)
+                            } label: {
+                                BookCard(book: book)
                             }
                         }
-                        .padding()
                     }
+                    .padding()
                 }
-                
-                importButton
             }
-            .fileImporter(
-                isPresented: $showingImporter,
-                allowedContentTypes: [.epub]
-            ) { result in
+            
+            importButton
+        }
+        .fileImporter(
+            isPresented: $showingImporter,
+            allowedContentTypes: [.epub]
+        ) { result in
 
-                handleImport(result)
-            }
-            .alert(
-                "Couldn't Import Book",
-                isPresented: Binding(
-                    get: { importErrorMessage != nil },
-                    set: { isPresented in
-                        if !isPresented { importErrorMessage = nil }
-                    }
-                )
-            ) {
-                Button("OK", role: .cancel) {}
-            } message: {
-                Text(importErrorMessage ?? "")
-            }
+            handleImport(result)
+        }
+        .alert(
+            "Couldn't Import Book",
+            isPresented: Binding(
+                get: { importErrorMessage != nil },
+                set: { isPresented in
+                    if !isPresented { importErrorMessage = nil }
+                }
+            )
+        ) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(importErrorMessage ?? "")
         }
     }
     
@@ -159,8 +155,14 @@ struct LibraryView: View {
                 )
                 
                 modelContext.insert(book)
-                
-                try modelContext.save()
+
+                do {
+                    try modelContext.save()
+                } catch {
+                    modelContext.delete(book)
+                    try? EPUBService.shared.deleteBookFiles(epubPath: metadata.epubPath)
+                    throw error
+                }
                 
             } catch {
                 print("Import failed:", error)

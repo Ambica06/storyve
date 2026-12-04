@@ -3,7 +3,9 @@ import SwiftUI
 struct BookCard: View {
     
     let book: Book
-    
+
+    @State private var coverImage: UIImage?
+
     var body: some View {
         
         VStack(alignment: .leading, spacing: 12) {
@@ -26,6 +28,17 @@ struct BookCard: View {
             ProgressView(value: book.progress)
                 .tint(.white.opacity(0.8))
         }
+        .task(id: book.coverPath) {
+            coverImage = await loadCover()
+        }
+    }
+
+    /// Loads the cover once per card instead of on every redraw of the library
+    /// grid, and decodes it off the main thread via `byPreparingForDisplay()`.
+    private func loadCover() async -> UIImage? {
+        guard let coverPath = book.coverPath else { return nil }
+        let url = EPUBService.shared.resolveBooksPath(coverPath)
+        return await UIImage(contentsOfFile: url.path)?.byPreparingForDisplay()
     }
     
     // MARK: - Cover View
@@ -33,10 +46,9 @@ struct BookCard: View {
     @ViewBuilder
     private var coverView: some View {
         
-        if let coverPath = book.coverPath,
-           let uiImage = UIImage(contentsOfFile: EPUBService.shared.resolveBooksPath(coverPath).path) {
-            
-            Image(uiImage: uiImage)
+        if let coverImage {
+
+            Image(uiImage: coverImage)
                 .resizable()
                 .scaledToFill()
                 .frame(width: 160, height: 240)

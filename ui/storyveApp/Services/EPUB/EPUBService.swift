@@ -78,6 +78,12 @@ final class EPUBService {
         }
     }
     
+    /// Removes the per-book folder (EPUB, cover) that a stored `epubPath` lives in.
+    func deleteBookFiles(epubPath: String) throws {
+        guard let folderName = epubPath.split(separator: "/").first else { return }
+        try FileManager.default.removeItem(at: booksDirectory.appendingPathComponent(String(folderName)))
+    }
+
     // MARK: - Import EPUB
     
     func importEPUB(from url: URL) async throws -> EPUBMetadata {
@@ -92,41 +98,49 @@ final class EPUBService {
             withIntermediateDirectories: true
         )
 
-        let destinationURL = bookFolder.appendingPathComponent(url.lastPathComponent)
+        // Anything that fails after the folder exists would otherwise leave an
+        // orphaned copy that no Book points to.
+        do {
+            let destinationURL = bookFolder.appendingPathComponent(url.lastPathComponent)
 
-        try FileManager.default.copyItem(at: url, to: destinationURL)
+            try FileManager.default.copyItem(at: url, to: destinationURL)
 
-        let publication = try await openPublication(at: destinationURL)
+            let publication = try await openPublication(at: destinationURL)
 
-        // MARK: - Extract Metadata
+            // MARK: - Extract Metadata
         
-        let title = publication.metadata.title
-            ?? destinationURL.deletingPathExtension().lastPathComponent
+            let title = publication.metadata.title
+                ?? destinationURL.deletingPathExtension().lastPathComponent
         
-        let author = publication.metadata.authors.first?.name
-            ?? "Unknown Author"
+            let author = publication.metadata.authors.first?.name
+                ?? "Unknown Author"
         
-        // MARK: - Extract Cover
+            // MARK: - Extract Cover
 
-        var coverPath: String?
+            var coverPath: String?
 
-        let coverResult = await publication.cover()
+            let coverResult = await publication.cover()
 
-        if case .success(let image) = coverResult, let image = image {
-            let coverData = image.jpegData(compressionQuality: 0.8) ?? Data()
-            let coverURL = bookFolder.appending(
-                path: "cover.jpg",
-                directoryHint: .notDirectory
+            if case .success(let image) = coverResult,
+               let image,
+               let coverData = image.jpegData(compressionQuality: 0.8) {
+                let coverURL = bookFolder.appending(
+                    path: "cover.jpg",
+                    directoryHint: .notDirectory
+                )
+                try coverData.write(to: coverURL)
+                coverPath = "\(bookFolderName)/\(coverURL.lastPathComponent)"
+            }
+
+            return EPUBMetadata(
+                title: title,
+                author: author,
+                coverPath: coverPath,
+                epubPath: "\(bookFolderName)/\(destinationURL.lastPathComponent)"
             )
-            try coverData.write(to: coverURL)
-            coverPath = "\(bookFolderName)/\(coverURL.lastPathComponent)"
+        } catch {
+            try? FileManager.default.removeItem(at: bookFolder)
+            throw error
         }
-
-        return EPUBMetadata(
-            title: title,
-            author: author,
-            coverPath: coverPath,
-            epubPath: "\(bookFolderName)/\(destinationURL.lastPathComponent)"
-        )
     }
 }

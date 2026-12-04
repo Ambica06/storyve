@@ -25,7 +25,7 @@ struct StoryveApp: App {
                 for: schema,
                 configurations: configuration)
         } catch {
-            fatalError("Could not create model container")
+            fatalError("Could not create model container: \(error)")
         }
     }()
     

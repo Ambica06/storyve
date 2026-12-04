@@ -18,7 +18,7 @@
 | **Visual Learner** | Prefers visual aids to deepen comprehension of narrative content |
 | **Early Adopter / Book Enthusiast** | Excited about AI-enhanced reading; willing to try new experiences |
 
-**Platforms (MVP):** iPhone & iPad (iOS 17+). Mac support via Catalyst/iPad compatibility mode can follow.
+**Platforms (MVP):** iPhone & iPad (iOS 26.4+). Mac support via Catalyst/iPad compatibility mode can follow.
 
 ---
 
@@ -269,7 +269,7 @@ The backend returns the **image directly in the response body** as binary data (
 | **Local Storage** | SwiftData or Core Data for metadata; FileManager for book/image files |
 | **Image Caching** | `NSCache` + disk cache (or `Kingfisher`/`SDWebImage`) |
 | **Architecture** | MVVM with Swift Concurrency (async/await, actors) |
-| **Target** | iOS 17+, iPadOS 17+ |
+| **Target** | iOS 26.4+, iPadOS 26.4+ (matches the Xcode project deployment target) |
 
 ---
 

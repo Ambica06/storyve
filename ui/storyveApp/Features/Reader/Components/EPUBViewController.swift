@@ -17,6 +17,7 @@ final class EPUBViewController: UIViewController {
 
     private(set) var publication: Publication?
     var onPublicationLoaded: ((Publication) -> Void)?
+    var onLoadFailed: ((Error) -> Void)?
 
     init(book: Book, modelContext: ModelContext) {
         self.book = book
@@ -48,10 +49,8 @@ final class EPUBViewController: UIViewController {
 
                 let publication = try await EPUBService.shared.openPublication(at: fileURL)
 
-                self.publication = publication
-                onPublicationLoaded?(publication)
-
-                let initialLocation = try book.locatorJSON.flatMap { try Locator(jsonString: $0) }
+                // An unreadable saved position shouldn't stop the book opening; start from the beginning instead.
+                let initialLocation = book.locatorJSON.flatMap { try? Locator(jsonString: $0) }
 
                 let navigator = try EPUBNavigatorViewController(publication: publication, initialLocation: initialLocation)
                 navigator.delegate = self
@@ -70,8 +69,14 @@ final class EPUBViewController: UIViewController {
                 ])
 
                 navigator.didMove(toParent: self)
+
+                // Reported only once the navigator exists, so the reader's
+                // toolbar can't issue navigation before there's anything to move.
+                self.publication = publication
+                onPublicationLoaded?(publication)
             } catch {
                 print("Failed to open EPUB:", error)
+                onLoadFailed?(error)
             }
         }
     }

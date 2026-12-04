@@ -26,7 +26,9 @@ pip install -r requirements.txt   # only dependency: requests
 python main.py
 ```
 
-There are no tests, linters or formatters for either part yet. For Swift changes, the minimum check is a clean `xcodebuild`. For UI or behavior changes, also run the app in the Simulator with the `run-ios-app` skill and exercise the change. Don't call a change done if it doesn't build.
+There are no tests, linters or formatters for either part yet. For Swift changes, the minimum check is a clean `xcodebuild`. Don't call a change done if it doesn't build.
+
+**ALWAYS run the app in the Simulator** (`run-ios-app` skill) after any change that can affect what the user sees or does: screens, navigation, gestures, loading and error states, import, reading position, persistence. Exercise the changed flows before reporting the work as done or committing it. If a flow can't be exercised (for example, it needs the file picker or a backend), say exactly which ones went untested.
 
 ## Repository layout
 
@@ -64,12 +66,16 @@ All EPUB parsing and rendering goes through the **Readium Swift Toolkit** (`http
   - `Book`: title, author, `epubPath`/`coverPath`, reading `progress`, `locatorJSON` (last reading position, a serialized Readium `Locator`), `createdAt`.
   - `Bookmark`: `bookId` (references `Book.id` by value, not a SwiftData relationship), `locatorJSON`, optional `title`, `createdAt`.
 - **Stored paths are relative.** `epubPath` and `coverPath` are relative to the Books directory (e.g. `<uuid>/file.epub`), because the app container's UUID changes across reinstalls and updates and breaks absolute paths. ALWAYS resolve them with `EPUBService.shared.resolveBooksPath(_:)`. NEVER read `book.epubPath`/`book.coverPath` directly as a filesystem path or store an absolute path.
-- **Import flow.** `LibraryView` shows a `.fileImporter` for `.epub` (UTType in `Shared/Extensions/UTType+Extensions.swift`). `Services/EPUB/EPUBService.swift`:
+- **Import flow.** `LibraryView` shows a `.fileImporter` for `.epub` (the system's `UTType.epub`). `Services/EPUB/EPUBService.swift`:
   1. copies the picked file into a per-book UUID folder under Application Support
   2. opens it through Readium (`AssetRetriever` → `PublicationOpener`)
   3. extracts title, author and cover from `publication.metadata`
   4. returns an `EPUBMetadata` struct (with relative paths), which `LibraryView` turns into a persisted `Book`
-- **Reading flow.** `ReaderView` (SwiftUI) wraps `EPUBReaderContainer`, a `UIViewControllerRepresentable` around `EPUBViewController` (UIKit). `EPUBViewController` resolves `book.epubPath` and reopens the publication with `EPUBService.openPublication(at:)`, the same Readium pipeline used at import. It then embeds Readium's `EPUBNavigatorViewController` as a child view controller. `ContentsView` shows the table of contents and bookmarks.
+
+  If any step fails, the book's folder is deleted so no orphaned files are left behind. `LibraryView` does the same (via `EPUBService.deleteBookFiles(epubPath:)`) if saving the `Book` fails.
+- **Reading flow.** `ReaderView` (SwiftUI) wraps `EPUBReaderContainer`, a `UIViewControllerRepresentable` around `EPUBViewController` (UIKit). `EPUBViewController` resolves `book.epubPath` and reopens the publication with `EPUBService.openPublication(at:)`, the same Readium pipeline used at import. It then embeds Readium's `EPUBNavigatorViewController` as a child view controller, and reports success (`onPublicationLoaded`) or failure (`onLoadFailed`) back to `ReaderView`, which shows a spinner or error state. `ContentsView` shows the table of contents and bookmarks.
+- **Navigating the reader from SwiftUI.** Set a new `ReaderNavigationRequest` (a link or a locator). Each request has a unique `id`, and the container performs it exactly once, so callers never have to clear it.
+- **Matching bookmarks to positions.** Compare parsed `Locator`s (same `href`, near-equal progression), never raw `locatorJSON` strings; equal positions can serialize to different JSON.
 - **Pin the navigator with Auto Layout.** Its view is pinned to `EPUBViewController.view` with constraints, not a one-time frame. When hosted from SwiftUI, the container's bounds aren't final at `viewDidLoad`. Keep it that way.
 
 ### File layout and UI conventions
@@ -84,7 +90,7 @@ ui/storyveApp/
 ├── Services/<Area>/      # non-UI logic, e.g. Services/EPUB
 └── Shared/
     ├── Components/       # UI used by more than one feature (e.g. BookCard)
-    └── Extensions/       # cross-cutting extensions
+    └── Extensions/       # cross-cutting extensions (create when needed)
 ```
 
 - **Dark-only UI.** Current views hardcode `Color.black` backgrounds and white/gray foregrounds rather than semantic/system colors, and don't adapt to light mode. Match this until theme settings land; adding light-mode support is a product decision for the user.

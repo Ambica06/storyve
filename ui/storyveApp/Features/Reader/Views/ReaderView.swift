@@ -16,8 +16,8 @@ struct ReaderView: View {
     @Query private var bookmarks: [Bookmark]
 
     @State private var publication: Publication?
-    @State private var pendingLink: ReadiumShared.Link?
-    @State private var pendingLocator: Locator?
+    @State private var loadFailed = false
+    @State private var navigationRequest: ReaderNavigationRequest?
     @State private var showingContents = false
 
     init(book: Book) {
@@ -27,8 +27,11 @@ struct ReaderView: View {
     }
 
     private var currentBookmark: Bookmark? {
-        guard let locatorJSON = book.locatorJSON else { return nil }
-        return bookmarks.first { $0.locatorJSON == locatorJSON }
+        guard let current = book.locatorJSON.flatMap({ try? Locator(jsonString: $0) }) else { return nil }
+        return bookmarks.first { bookmark in
+            guard let saved = try? Locator(jsonString: bookmark.locatorJSON) else { return false }
+            return isSamePosition(saved, current)
+        }
     }
 
     var body: some View {
@@ -38,15 +41,24 @@ struct ReaderView: View {
 
             EPUBReaderContainer(
                 book: book,
-                pendingLink: pendingLink,
-                onLinkHandled: { pendingLink = nil },
-                pendingLocator: pendingLocator,
-                onLocatorHandled: { pendingLocator = nil },
-                onPublicationLoaded: { publication = $0 }
+                navigationRequest: navigationRequest,
+                onPublicationLoaded: { publication = $0 },
+                onLoadFailed: { _ in loadFailed = true }
             )
+
+            if loadFailed {
+                ContentUnavailableView(
+                    "Couldn't Open Book",
+                    systemImage: "exclamationmark.triangle",
+                    description: Text("This book's file may be missing or damaged.")
+                )
+                .environment(\.colorScheme, .dark)
+            } else if publication == nil {
+                ProgressView()
+                    .tint(.white)
+            }
         }
         .navigationBarTitleDisplayMode(.inline)
-        .toolbar(.hidden, for: .tabBar)
         .toolbar {
             if publication != nil {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -69,13 +81,28 @@ struct ReaderView: View {
         .sheet(isPresented: $showingContents) {
             if let publication {
                 ContentsView(book: book, publication: publication) { link in
-                    pendingLink = link
+                    navigationRequest = ReaderNavigationRequest(target: .link(link))
                     showingContents = false
                 } onSelectLocator: { locator in
-                    pendingLocator = locator
+                    navigationRequest = ReaderNavigationRequest(target: .locator(locator))
                     showingContents = false
                 }
             }
+        }
+    }
+
+    /// Compares positions rather than serialized JSON: re-serializing a locator
+    /// can reorder keys or add fields, so equal positions don't always produce
+    /// equal strings.
+    private func isSamePosition(_ lhs: Locator, _ rhs: Locator) -> Bool {
+        guard lhs.href == rhs.href else { return false }
+        switch (lhs.locations.progression, rhs.locations.progression) {
+        case let (lhsProgression?, rhsProgression?):
+            return abs(lhsProgression - rhsProgression) < 0.0001
+        case (nil, nil):
+            return true
+        default:
+            return false
         }
     }
 
