@@ -12,6 +12,8 @@ struct LibraryView: View {
     
     @State private var showingImporter = false
     @State private var importErrorMessage: String?
+    @State private var bookPendingDeletion: Book?
+    @State private var showingDeleteError = false
     
     let columns = [
         GridItem(.flexible()),
@@ -43,6 +45,13 @@ struct LibraryView: View {
                             } label: {
                                 BookCard(book: book)
                             }
+                            .contextMenu {
+                                Button(role: .destructive) {
+                                    bookPendingDeletion = book
+                                } label: {
+                                    Label("Delete", systemImage: "trash")
+                                }
+                            }
                         }
                     }
                     .padding()
@@ -70,6 +79,30 @@ struct LibraryView: View {
             Button("OK", role: .cancel) {}
         } message: {
             Text(importErrorMessage ?? "")
+        }
+        // An alert rather than a confirmationDialog: on iOS 26 the dialog shows as
+        // a popover anchored to the book, which hides its Cancel button.
+        .alert(
+            "Delete \"\(bookPendingDeletion?.title ?? "")\"?",
+            isPresented: Binding(
+                get: { bookPendingDeletion != nil },
+                set: { isPresented in
+                    if !isPresented { bookPendingDeletion = nil }
+                }
+            ),
+            presenting: bookPendingDeletion
+        ) { book in
+            Button("Cancel", role: .cancel) {}
+            Button("Delete", role: .destructive) {
+                delete(book)
+            }
+        } message: { _ in
+            Text("The book, its reading position and its bookmarks will be removed from this device.")
+        }
+        .alert("Couldn't Delete Book", isPresented: $showingDeleteError) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text("Please try again.")
         }
     }
     
@@ -168,6 +201,32 @@ struct LibraryView: View {
                 print("Import failed:", error)
                 importErrorMessage = "This file may not be a valid EPUB. Please try a different book."
             }
+        }
+    }
+
+    // MARK: - Delete Book
+
+    private func delete(_ book: Book) {
+        let bookId = book.id
+        let epubPath = book.epubPath
+
+        do {
+            try modelContext.delete(model: Bookmark.self, where: #Predicate { $0.bookId == bookId })
+            modelContext.delete(book)
+            try modelContext.save()
+        } catch {
+            print("Delete failed:", error)
+            modelContext.rollback()
+            showingDeleteError = true
+            return
+        }
+
+        // Files go only after the save succeeds, so a failed save never leaves
+        // a Book pointing at missing files. Leftover files are harmless.
+        do {
+            try EPUBService.shared.deleteBookFiles(epubPath: epubPath)
+        } catch {
+            print("Failed to delete files for \(epubPath):", error)
         }
     }
 }

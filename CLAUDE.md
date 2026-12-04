@@ -74,6 +74,7 @@ All EPUB parsing and rendering goes through the **Readium Swift Toolkit** (`http
   4. returns an `EPUBMetadata` struct (with relative paths), which `LibraryView` turns into a persisted `Book`
 
   If any step fails, the book's folder is deleted so no orphaned files are left behind. `LibraryView` does the same (via `EPUBService.deleteBookFiles(epubPath:)`) if saving the `Book` fails.
+- **Delete flow.** Long-press a book in `LibraryView` → Delete → confirm in an alert (not a `confirmationDialog`, which hides Cancel on iOS 26). Its `Bookmark`s are deleted first (they reference it by `bookId`, so nothing cascades), then the `Book`. Files are removed with `EPUBService.deleteBookFiles(epubPath:)` only after the save succeeds, so a failed save never leaves a `Book` pointing at missing files.
 - **Reading flow.** `ReaderView` (SwiftUI) wraps `EPUBReaderContainer`, a `UIViewControllerRepresentable` around `EPUBViewController` (UIKit). `EPUBViewController` resolves `book.epubPath` and reopens the publication with `EPUBService.openPublication(at:)`, the same Readium pipeline used at import. It then embeds Readium's `EPUBNavigatorViewController` as a child view controller, and reports success (`onPublicationLoaded`) or failure (`onLoadFailed`) back to `ReaderView`, which shows a spinner or error state. `ContentsView` shows the table of contents and bookmarks.
 - **Navigating the reader from SwiftUI.** Set a new `ReaderNavigationRequest` (a link or a locator). Each request has a unique `id`, and the container performs it exactly once, so callers never have to clear it.
 - **Matching bookmarks to positions.** Compare parsed `Locator`s (same `href`, near-equal progression), never raw `locatorJSON` strings; equal positions can serialize to different JSON.
@@ -101,9 +102,9 @@ ui/storyveApp/
 
 The PRD describes a much larger feature set than exists in code. Phases 2–4 cover whole-book scene analysis against a backend, in-reader scene highlighting, tap-to-visualize AI image generation, and image caching/overlay UI.
 
-**Built (Phase 1):** EPUB import, library grid, basic EPUB rendering and navigation, reading-position persistence, table of contents, bookmarks, font/theme settings.
+**Built (Phase 1):** EPUB import, library grid, deleting books, basic EPUB rendering and navigation, reading-position persistence, table of contents, bookmarks, font/theme settings.
 
-**Not built:** PRD 3.2 library extras (deleting books, a New/Reading/Finished status, book description, import via AirDrop or the share sheet), any networking layer, scene highlighting, image generation.
+**Not built:** PRD 3.2 library extras (a New/Reading/Finished status, book description, import via AirDrop or the share sheet), any networking layer, scene highlighting, image generation.
 
 ### Architecture decisions log
 
