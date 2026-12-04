@@ -1,73 +1,152 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+Guidance for Claude Code and other coding agents working in this repository.
 
-## Working conventions
+Storyve is an EPUB reader for iOS. Its planned headline feature is tapping a scene in a book to see an AI-generated image of it. `ui/storyveApp/storyve_app_prd.md` is the authoritative product spec.
 
-This app is early-stage, so documented architectural decisions below (dependencies, patterns, folder structure) are guidance, not fixed law. They may be revisited as the app grows. However: **do not deviate from an architectural decision documented in this file without the user's explicit approval first** — surface the options and tradeoffs, let the user decide, then update this file to reflect the outcome (see "Architecture decisions log" under the iOS app section for the format).
+## Ground rules
 
-## Repository overview
+- **Architecture decisions need approval.** The app is early-stage, so the decisions in this file (dependencies, patterns, folder structure) are guidance and may be revisited as it grows. Still, NEVER deviate from a documented decision without the user's explicit approval. Surface the options and tradeoffs, let the user decide, then record the outcome in the [Architecture decisions log](#architecture-decisions-log).
+- **Read the PRD first.** Before designing reader or library work, check the PRD for the intended behavior and API contract.
+- **Match what's already there.** Inspect the surrounding code and follow its patterns before adding a new one.
+- **Keep diffs surgical.** Change only what the task needs. No drive-by refactors or reformatting of untouched code, and NEVER revert changes you didn't make.
+- **Don't guess.** Don't claim a function, file or behavior exists without having read it. If you can't verify something, say so.
+- **Keep this file current.** When a change makes a statement here wrong (a new model, a new folder, a resolved gap), update this file in the same change.
 
-This repo contains two largely independent parts that share only a name and a product vision:
-
-1. **`/` (root) — Python dataset-generation pipeline.** Offline tooling that runs public-domain books through a local LLM to extract "scenes" (characters, setting, action) for later use as training/prototyping data for the AI image-generation feature described in the product vision.
-2. **`/ui` — `storyveApp`, the iOS app.** A SwiftUI/SwiftData app (Xcode project) that is the actual product: an EPUB reader. This is the primary place feature work happens.
-
-The two sides do not currently call each other — there is no backend/API server in this repo. The Python pipeline is a data-generation experiment; the app has no networking layer yet. See `ui/storyveApp/storyve_app_prd.md` for the full product spec, including the planned (not-yet-built) backend API contract for scene analysis and image visualization.
-
-## Python pipeline (root)
-
-### Running
+## Commands
 
 ```bash
+# iOS app: build, install and launch in the Simulator
+# Prefer the `run-ios-app` skill (.claude/skills/run-ios-app/SKILL.md), which wraps these steps.
+cd ui && xcodebuild -project storyveApp.xcodeproj -scheme storyveApp \
+  -destination "id=<SIM_ID>" -configuration Debug build
+
+# Python pipeline (needs a local Ollama server, see below)
 pip install -r requirements.txt   # only dependency: requests
 python main.py
 ```
 
-`main.py` loads every `.txt` file in `data/raw_books/`, cleans it, chunks it, and runs each chunk through a local LLM.
+There are no tests, linters or formatters for either part yet. For Swift changes, the minimum check is a clean `xcodebuild`. For UI or behavior changes, also run the app in the Simulator with the `run-ios-app` skill and exercise the change. Don't call a change done if it doesn't build.
+
+## Repository layout
+
+The repo has two largely independent parts that share only a name and a product vision.
+
+| Path | What it is |
+| --- | --- |
+| `/` (root) | **Python dataset-generation pipeline.** Offline tooling that runs public-domain books through a local LLM to extract "scenes" (characters, setting, action). The output is training/prototyping data for the planned AI image-generation feature. |
+| `ui/` | **`storyveApp`, the iOS app** (SwiftUI + SwiftData, Xcode project). The actual product and the main place feature work happens. |
+| `ui/storyveApp/storyve_app_prd.md` | Product spec, including the planned backend API contract for scene analysis and image visualization (not built yet). |
+| `.claude/skills/` | Project skills. `run-ios-app` builds the app and launches it in the Simulator. |
+
+The two parts don't call each other, and there is no backend/API server in this repo. The pipeline is a data-generation experiment, and the app has no networking layer yet.
+
+## iOS app (`ui/storyveApp`)
+
+### Build settings
+
+- Xcode project `ui/storyveApp.xcodeproj`, scheme `storyveApp`, no CLI build script or test target. Use Xcode, or `xcodebuild` when working headlessly.
+- iOS 26.4+ deployment target, Swift 5 language mode.
+- **Approachable concurrency is on, with default actor isolation `MainActor`.** Types and functions are main-actor-isolated unless marked otherwise. Mark work that must run off the main thread explicitly (`nonisolated`, `@concurrent`, or a dedicated actor) instead of assuming it runs in the background.
+- Groups are file-system synchronized, so new `.swift` files under `ui/storyveApp/` join the target automatically. Don't hand-edit `project.pbxproj` to add files.
+
+### Dependency: Readium Swift Toolkit
+
+All EPUB parsing and rendering goes through the **Readium Swift Toolkit** (`https://github.com/readium/swift-toolkit`, via Swift Package Manager), specifically `ReadiumShared`, `ReadiumStreamer` and `ReadiumNavigator`.
+
+- NEVER reimplement EPUB parsing, pagination, TOC or locators. Extend Readium through its APIs.
+- The `Decorator` API (text-range highlights with tap callbacks) is the intended foundation for scene highlighting and tap-to-visualize. See the decisions log.
+- Don't add other third-party dependencies without the user's approval. That counts as an architecture decision.
+
+### Architecture
+
+- **Persistence (SwiftData).** The container is configured once, in `App/StoryveApp.swift`; register any new `@Model` in its `Schema`. Models live in `Persistence/`:
+  - `Book`: title, author, `epubPath`/`coverPath`, reading `progress`, `locatorJSON` (last reading position, a serialized Readium `Locator`), `createdAt`.
+  - `Bookmark`: `bookId` (references `Book.id` by value, not a SwiftData relationship), `locatorJSON`, optional `title`, `createdAt`.
+- **Stored paths are relative.** `epubPath` and `coverPath` are relative to the Books directory (e.g. `<uuid>/file.epub`), because the app container's UUID changes across reinstalls and updates and breaks absolute paths. ALWAYS resolve them with `EPUBService.shared.resolveBooksPath(_:)`. NEVER read `book.epubPath`/`book.coverPath` directly as a filesystem path or store an absolute path.
+- **Import flow.** `LibraryView` shows a `.fileImporter` for `.epub` (UTType in `Shared/Extensions/UTType+Extensions.swift`). `Services/EPUB/EPUBService.swift`:
+  1. copies the picked file into a per-book UUID folder under Application Support
+  2. opens it through Readium (`AssetRetriever` → `PublicationOpener`)
+  3. extracts title, author and cover from `publication.metadata`
+  4. returns an `EPUBMetadata` struct (with relative paths), which `LibraryView` turns into a persisted `Book`
+- **Reading flow.** `ReaderView` (SwiftUI) wraps `EPUBReaderContainer`, a `UIViewControllerRepresentable` around `EPUBViewController` (UIKit). `EPUBViewController` resolves `book.epubPath` and reopens the publication with `EPUBService.openPublication(at:)`, the same Readium pipeline used at import. It then embeds Readium's `EPUBNavigatorViewController` as a child view controller. `ContentsView` shows the table of contents and bookmarks.
+- **Pin the navigator with Auto Layout.** Its view is pinned to `EPUBViewController.view` with constraints, not a one-time frame. When hosted from SwiftUI, the container's bounds aren't final at `viewDidLoad`. Keep it that way.
+
+### File layout and UI conventions
+
+```
+ui/storyveApp/
+├── App/                  # app entry (StoryveApp), RootView, SwiftData container
+├── Features/<Feature>/   # e.g. Library, Reader
+│   ├── Views/            # SwiftUI screens
+│   └── Components/       # feature-specific pieces, incl. UIKit bridges
+├── Persistence/          # SwiftData @Model types
+├── Services/<Area>/      # non-UI logic, e.g. Services/EPUB
+└── Shared/
+    ├── Components/       # UI used by more than one feature (e.g. BookCard)
+    └── Extensions/       # cross-cutting extensions
+```
+
+- **Dark-only UI.** Current views hardcode `Color.black` backgrounds and white/gray foregrounds rather than semantic/system colors, and don't adapt to light mode. Match this until theme settings land; adding light-mode support is a product decision for the user.
+- Keep Readium and UIKit details inside `Services/` and the reader's `Components/`. SwiftUI views shouldn't import Readium directly when a service can hide it.
+
+### Current state vs. product spec
+
+The PRD describes a much larger feature set than exists in code. Phases 2–4 cover whole-book scene analysis against a backend, in-reader scene highlighting, tap-to-visualize AI image generation, and image caching/overlay UI.
+
+**Built (Phase 1):** EPUB import, library grid, basic EPUB rendering and navigation, reading-position persistence, table of contents, bookmarks.
+
+**Not built:** font/theme settings (the last Phase 1 gap), any networking layer, scene highlighting, image generation.
+
+### Architecture decisions log
+
+Format: `- **YYYY-MM-DD — Decision.** Context, options considered, reasoning, and when to revisit.` Add new entries at the bottom.
+
+- **2026-07-21 — Stay on the Readium Swift Toolkit for EPUB rendering.** While testing the reader, we hit a bug where EPUB content rendered but swipe/scroll gestures didn't move pages (in-page hyperlinks still navigated). We considered dropping Readium for a custom `WKWebView`-based renderer or a commercial SDK (PSPDFKit/Nutrient), but decided to keep Readium and fix the underlying bug instead — which has since been resolved; page-turning gestures now work. Reasoning: Readium is the only actively-maintained option (used in production by Thorium Reader, Palace, etc.) and already provides a `Decorator` API for highlighting text ranges with tap callbacks — exactly what the PRD's planned Phase 3 "tap-to-visualize scene" feature needs. A custom renderer would mean re-implementing EPUB parsing/pagination/TOC/locators from scratch with no community support. Revisit this only if a specific, well-understood Readium limitation blocks a real feature.
+
+### Gotchas
+
+- `xcrun simctl install` keeps the app's container and SwiftData store. Uninstall first for a clean-slate test, e.g. after changing how paths or models are stored.
+- A SwiftData schema change (new or renamed model properties) can fail to load an existing store. Give new properties defaults or make them optional, or say plainly that a reinstall is needed.
+- In the Simulator, two-finger trackpad scrolling doesn't reliably drive the paginated reader. Use click-drag-release swipes to test page turns.
+- If an SPM build fails strangely, reset package caches or delete `~/Library/Developer/Xcode/DerivedData/storyveApp-*`.
+
+## Python pipeline (root)
 
 ### Requires a local Ollama server
 
-The pipeline calls `OLLAMA_URL = "http://localhost:11434/api/generate"` (see `config/constants.py`) using model `qwen2.5:7b` (see `config/settings.py`). Ollama must be running locally with that model pulled before `python main.py` will succeed.
+The pipeline posts to `OLLAMA_URL = "http://localhost:11434/api/generate"` (`config/constants.py`) with model `qwen2.5:7b` (`config/settings.py`). Ollama must be running locally with that model pulled before `python main.py` succeeds.
 
 ### Pipeline flow (`src/pipeline/generate_dataset.py`)
 
-For each book in `data/raw_books/`:
+`main.py` processes every `.txt` file in `data/raw_books/`. For each book:
+
 1. `clean_gutenberg_text` (`src/preprocessing/cleaner.py`) strips Project Gutenberg boilerplate outside the `*** START OF` / `*** END OF` markers and normalizes whitespace.
-2. `split_into_chunks` (`src/preprocessing/chunker.py`) splits into ~300-word chunks.
-3. Each chunk is sent through `scene_extraction_prompt` (`src/llm/prompts.py`) to `call_llm` (`src/llm/client.py`), which posts to Ollama and parses the JSON response (falling back to extracting the first `{...}` block if the model wraps it in prose).
-4. `is_valid_scene` (`src/validation/validator.py`) requires non-empty `action`, `characters`, and `setting`.
-5. `enrich_scene_characters` tracks characters across chunks in `data/dataset/introduced_characters.jsonl` so a character's `static_traits` (age, body type, hair, etc.) are captured once on first appearance and reused on subsequent appearances — this is what gives generated scenes consistent character descriptions. `dynamic_traits` (emotion/pose/action) are re-extracted every time.
+2. `split_into_chunks` (`src/preprocessing/chunker.py`) splits the text into ~300-word chunks.
+3. Each chunk goes through `scene_extraction_prompt` (`src/llm/prompts.py`) to `call_llm` (`src/llm/client.py`). `call_llm` posts to Ollama and parses the JSON response; if the model wraps the JSON in prose, it falls back to the first `{...}` block.
+4. `is_valid_scene` (`src/validation/validator.py`) requires non-empty `action`, `characters` and `setting`.
+5. `enrich_scene_characters` tracks characters across chunks in `data/dataset/introduced_characters.jsonl`. A character's `static_traits` (age, body type, hair, etc.) are captured once, on first appearance, and reused afterwards; this is what keeps character descriptions consistent across generated scenes. `dynamic_traits` (emotion, pose, action) are re-extracted every time.
 6. Valid records are appended to `data/dataset/dataset.jsonl`.
 
 ### Checkpointing and resumability
 
-Progress is checkpointed per book to `data/checkpoints/<book_id>.json` (`last_completed_chunk_index`) and saved after every chunk, so `python main.py` can be interrupted and re-run without reprocessing completed chunks or losing `introduced_characters` state. Both checkpoint and character-tracking writes use a write-to-`.tmp`-then-`rename` pattern to avoid corruption on interruption. When editing this pipeline, preserve that atomicity and the per-chunk checkpoint cadence — books can be long and runs are expected to be interrupted/resumed.
+Progress is checkpointed per book in `data/checkpoints/<book_id>.json` (`last_completed_chunk_index`) after every chunk, so `python main.py` can be interrupted and rerun without reprocessing completed chunks or losing `introduced_characters` state. Books can be long, and runs are expected to be interrupted and resumed.
 
-There is no test suite for this pipeline.
+- ALWAYS keep the write-to-`.tmp`-then-`rename` pattern for checkpoint and character-tracking writes, so an interruption can't corrupt them.
+- ALWAYS keep the per-chunk checkpoint cadence.
+- `data/` holds inputs and generated output. Don't hand-edit `dataset.jsonl`, `introduced_characters.jsonl` or checkpoints, and don't commit large generated data without asking.
 
-## iOS app (`ui/storyveApp`)
+There is no test suite for the pipeline. To check a change, run it on a small book with Ollama up, and inspect the new records and checkpoint.
 
-### Building / running
+## Code style
 
-Open `ui/storyveApp.xcodeproj` in Xcode and run the `storyveApp` scheme (iOS 26.4+ deployment target per current project settings, Swift 5). There is no CLI build script or test target in this repo yet — use Xcode directly, or `xcodebuild` against the `storyveApp` scheme if working headlessly.
+- **Comments explain *why*, never *what*.** Comment non-obvious constraints, invariants and workarounds, such as why paths are stored relative. Don't restate the code, add section-divider comments, or refer to how the code looked before.
+- **Write for a reader at HEAD.** Code, comments, commit messages and PR descriptions shouldn't refer to this conversation, prompts or iteration history.
+- **Use descriptive names.** No abbreviations like `pub` for `publication` or `loc` for `locator`.
+- **Handle failures explicitly.** In Swift, prefer `guard`/`if let` and surfaced errors over force-unwraps (`!`) and `try!`. In Python, keep `try` blocks small and catch specific exceptions.
 
-The app depends on the **Readium Swift Toolkit** (`https://github.com/readium/swift-toolkit`, resolved via Swift Package Manager) for all EPUB parsing/rendering — specifically `ReadiumShared`, `ReadiumStreamer`, and `ReadiumNavigator`. Don't reimplement EPUB parsing/pagination; extend it through Readium's APIs.
+## Git and pull requests
 
-### Architecture decisions log
-
-- **2026-07-21 — Stay on the Readium Swift Toolkit for EPUB rendering.** While testing the reader, we hit a bug where EPUB content rendered but swipe/scroll gestures didn't move pages (in-page hyperlinks still navigated). We considered dropping Readium for a custom `WKWebView`-based renderer or a commercial SDK (PSPDFKit/Nutrient), but decided to keep Readium and fix the underlying bug instead — which has since been resolved; page-turning gestures now work. Reasoning: Readium is the only actively-maintained option (used in production by Thorium Reader, Palace, etc.) and already provides a `Decorator` API for highlighting text ranges with tap callbacks — exactly what the PRD's planned Phase 3 "tap-to-visualize scene" feature needs. A custom renderer would mean re-implementing EPUB parsing/pagination/TOC/locators from scratch with no community support. Revisit this only if a specific, well-understood Readium limitation blocks a real feature.
-
-### Architecture
-
-- **Persistence**: SwiftData. `Book` (`Persistence/Book.swift`) is the only model — title, author, `epubPath`/`coverPath`, reading `progress`, `createdAt`. `epubPath`/`coverPath` are stored **relative to the Books directory** (e.g. `<uuid>/file.epub`), not as absolute paths — the app container's UUID changes across reinstalls/updates, so an absolute path breaks. Resolve a stored path to an absolute file URL with `EPUBService.shared.resolveBooksPath(_:)` before use; never read `book.epubPath`/`book.coverPath` directly as a filesystem path. The container is configured once in `App/StoryveApp.swift`.
-- **Import flow**: `LibraryView` presents a `.fileImporter` for `.epub` (see `Shared/Extensions/UTType+Extensions.swift`). Import is handled by `Services/EPUB/EPUBService.swift`, which copies the picked file into a per-book UUID folder under Application Support, opens it via Readium (`AssetRetriever` → `PublicationOpener`), extracts title/author/cover from `publication.metadata`, and returns an `EPUBMetadata` struct (with relative `epubPath`/`coverPath`) that `LibraryView` turns into a persisted `Book`.
-- **Reading flow**: `ReaderView` (SwiftUI) wraps `EPUBReaderContainer`, a `UIViewControllerRepresentable` around `EPUBViewController` (UIKit). `EPUBViewController` resolves `book.epubPath` via `EPUBService.resolveBooksPath(_:)` and re-opens it through the same Readium `AssetRetriever`/`PublicationOpener` pipeline used at import time (`EPUBService.openPublication(at:)`, shared by both), then embeds Readium's `EPUBNavigatorViewController` as a child view controller with its view pinned to `EPUBViewController.view` via Auto Layout (not a one-time frame assignment — the container's bounds aren't final yet at `viewDidLoad` when hosted from SwiftUI).
-- **Feature folders**: `Features/<FeatureName>/{Views,Components}` (e.g. `Features/Library`, `Features/Reader`); cross-feature UI lives in `Shared/Components`; cross-cutting extensions in `Shared/Extensions`.
-- **Dark-only UI**: current views hardcode `Color.black` backgrounds and white/gray foreground colors rather than using semantic/system colors or adapting to light mode.
-
-### Current state vs. product spec
-
-`ui/storyveApp/storyve_app_prd.md` is the authoritative product spec and describes a much larger feature set (Phase 2–4: whole-book scene analysis against a backend, in-reader scene highlighting, tap-to-visualize AI image generation, image caching/overlay UI) than what currently exists in code. What's implemented today is Phase 1 only: EPUB import, library grid, basic EPUB rendering/navigation, reading-position persistence, table of contents, and bookmarks — no networking layer, no scene highlighting, no image generation, and no font/theme settings yet (the last remaining Phase 1 gap). When picking up reader/library work, check this PRD for the intended behavior and API contract before designing a new approach.
-
-There is no test target in the Xcode project yet.
+- Commit, push or open a PR only when the user asks. Feature work happens on branches (currently `ui`); `main` is the PR target.
+- Keep commits focused, with a message describing what changed and why. Don't amend or rebase commits that are already pushed.
+- Don't commit secrets, `.DS_Store`, or machine-specific Xcode state (`xcuserdata/`) beyond what's already tracked.
