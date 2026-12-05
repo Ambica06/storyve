@@ -136,6 +136,16 @@ The pipeline posts to `OLLAMA_URL = "http://localhost:11434/api/generate"` (`con
 5. `enrich_scene_characters` tracks characters across chunks in `data/dataset/introduced_characters.jsonl`. A character's `static_traits` (age, body type, hair, etc.) are captured once, on first appearance, and reused afterwards; this is what keeps character descriptions consistent across generated scenes. `dynamic_traits` (emotion, pose, action) are re-extracted every time.
 6. Valid records are appended to `data/dataset/dataset.jsonl`.
 
+### EPUB chapter extraction (`src/ingestion/epub_chapters.py`)
+
+`extract_chapters(epub_path)` returns a list of `Chapter`s (`index`, `title`, `href`, `depth`, `text`) in reading order, using only the standard library.
+- Chapters come from the EPUB 3 nav document, falling back to the EPUB 2 NCX, and then to one chapter per spine document.
+- Several chapters in one file are split at their `#fragment` anchors.
+- Front matter before the first TOC entry, non-linear spine items, scripts, styles and image alt text are excluded.
+- Each paragraph is whitespace-collapsed (non-breaking spaces become normal spaces), and paragraphs are joined by a blank line.
+
+It is standalone: `main.py` and `process_book` still read Gutenberg `.txt` files and don't call it yet.
+
 ### Checkpointing and resumability
 
 Progress is checkpointed per book in `data/checkpoints/<book_id>.json` (`last_completed_chunk_index`) after every chunk, so `python main.py` can be interrupted and rerun without reprocessing completed chunks or losing `introduced_characters` state. Books can be long, and runs are expected to be interrupted and resumed.
