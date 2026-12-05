@@ -104,7 +104,7 @@ The PRD describes a much larger feature set than exists in code. Phases 2–4 co
 
 **Built (Phase 1):** EPUB import, library grid, deleting books, basic EPUB rendering and navigation, reading-position persistence, table of contents, bookmarks, font/theme settings.
 
-**Not built:** PRD 3.2 library extras (a New/Reading/Finished status, book description, import via AirDrop or the share sheet), any networking layer, scene highlighting, image generation.
+**Not built:** any networking layer, scene highlighting, image generation (Phases 2–4). The rest of PRD 3.2 (a New/Reading/Finished status, book description, import via AirDrop or the share sheet) is deliberately deferred to the PRD's "Future: Library Additions" milestone, after Phase 4 (decided by the user). Don't pick these up unprompted.
 
 ### Architecture decisions log
 

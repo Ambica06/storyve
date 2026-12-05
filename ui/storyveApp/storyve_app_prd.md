@@ -363,11 +363,13 @@ flowchart TD
 ## 10. Milestones & Phased Delivery
 
 ### Phase 1: Core Reader (Week 1–2)
-- [ ] EPUB parsing and rendering
-- [ ] Library view with book import
-- [ ] Basic reader navigation (chapters, pagination)
-- [ ] Reading position persistence
-- [ ] Font/theme settings
+- [x] EPUB parsing and rendering
+- [x] Library view with book import
+- [x] Basic reader navigation (chapters, pagination)
+- [x] Reading position persistence
+- [x] Font/theme settings
+- [x] Bookmarks and table of contents (from 3.1)
+- [x] Delete books (from 3.2)
 
 ### Phase 2: Scene Integration (Week 3–4)
 - [ ] Full-book text extraction from EPUB
@@ -391,6 +393,12 @@ flowchart TD
 - [ ] Accessibility pass (VoiceOver, Dynamic Type)
 - [ ] Performance optimization
 - [ ] TestFlight beta
+
+### Future: Library Additions (after Phase 4)
+Requirements from 3.2 that are deliberately deferred until the core scene and visualization features are built.
+- [ ] Reading progress status: percentage, or "New" / "Reading" / "Finished"
+- [ ] Book description from EPUB metadata
+- [ ] Import via AirDrop and the share sheet (in addition to the Files document picker)
 
 ---
 
