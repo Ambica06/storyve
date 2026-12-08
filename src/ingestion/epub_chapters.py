@@ -5,6 +5,10 @@ or the EPUB 2 NCX as a fallback). Each chapter's text runs from where its
 TOC entry points to, up to where the next entry starts, following the
 spine (the book's reading order). A book with no usable TOC falls back to
 one chapter per spine document.
+
+Every paragraph keeps the file it came from and a CSS selector for its
+element, so a passage can be located exactly in the book (Readium resolves
+a locator's `cssSelector` and text quote to the range to highlight).
 """
 
 from __future__ import annotations
@@ -12,7 +16,7 @@ from __future__ import annotations
 import posixpath
 import xml.etree.ElementTree as ET
 import zipfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.parse import unquote, urldefrag
@@ -34,7 +38,21 @@ _BLOCK_TAGS = {
 }
 # Elements whose text is never part of the book's prose.
 _SKIPPED_TAGS = {"head", "script", "style", "title"}
+# Elements that never have content or an end tag in HTML.
+_VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"}
 _HEADING_TAGS = {"h1", "h2", "h3", "h4", "h5", "h6"}
+
+
+@dataclass
+class Paragraph:
+    index: int
+    """Position within its chapter, starting at 0."""
+    href: str | None
+    """Path inside the EPUB of the document the paragraph is in (no #fragment). None for plain-text books."""
+    css_selector: str | None
+    """Selects the paragraph's element in that document. None for plain-text books."""
+    text: str
+    """Whitespace-collapsed text (non-breaking spaces become normal spaces)."""
 
 
 @dataclass
@@ -42,12 +60,16 @@ class Chapter:
     index: int
     """Position in reading order, starting at 0."""
     title: str
-    href: str
-    """Path inside the EPUB where the chapter starts, with any #fragment."""
+    href: str | None
+    """Path inside the EPUB where the chapter starts, with any #fragment. None for plain-text books."""
     depth: int
     """Nesting level in the TOC: 0 for top-level entries."""
-    text: str
-    """Plain text; paragraphs are separated by a blank line."""
+    paragraphs: list[Paragraph]
+
+    @property
+    def text(self) -> str:
+        """Plain text; paragraphs are separated by a blank line."""
+        return "\n\n".join(paragraph.text for paragraph in self.paragraphs)
 
 
 def extract_chapters(epub_path: str | Path) -> list[Chapter]:
@@ -77,8 +99,8 @@ def extract_chapters(epub_path: str | Path) -> list[Chapter]:
     chapters = []
     for position, start in enumerate(starts):
         end = starts[position + 1] if position + 1 < len(starts) else None
-        paragraphs = _paragraphs_between(documents, start, end)
-        if not paragraphs:
+        located = _paragraphs_between(documents, start, end)
+        if not located:
             continue
         chapters.append(
             Chapter(
@@ -86,7 +108,10 @@ def extract_chapters(epub_path: str | Path) -> list[Chapter]:
                 title=start.title,
                 href=start.href,
                 depth=start.depth,
-                text="\n\n".join(paragraphs),
+                paragraphs=[
+                    Paragraph(index=i, href=package.spine[spine], css_selector=selector, text=text)
+                    for i, (spine, selector, text) in enumerate(located)
+                ],
             )
         )
     return chapters
@@ -236,26 +261,48 @@ def _read_ncx_toc(archive: zipfile.ZipFile, ncx_href: str) -> list[_TocEntry]:
 # MARK: - Content documents
 
 
+@dataclass
+class _Element:
+    tag: str
+    selector: str
+    child_counts: dict[str, int] = field(default_factory=dict)
+    """Children seen so far, per tag, for building `:nth-of-type` selectors."""
+
+
 class _Document(HTMLParser):
-    """Plain-text paragraphs of one XHTML document, plus where each element id falls."""
+    """Plain-text paragraphs of one XHTML document, plus where each element id falls.
+
+    Each paragraph is paired with a CSS selector for the innermost block
+    element its text starts in. Selectors use the element's `id` when it has
+    one, and otherwise a `tag:nth-of-type(n)` path from the nearest ancestor
+    with an id (or from `html`).
+    """
 
     def __init__(self):
         super().__init__(convert_charrefs=True)
-        self.paragraphs: list[str] = []
+        self.paragraphs: list[tuple[str, str]] = []
+        """(css selector, text) for each paragraph, in order."""
         self.anchors: dict[str, int] = {}
         """Element id -> index of the first paragraph at or after it."""
         self.first_heading: str | None = None
         self._current: list[str] = []
+        self._current_selector: str | None = None
+        self._stack: list[_Element] = []
         self._skip_depth = 0
         self._heading_text: list[str] | None = None
 
     def handle_starttag(self, tag, attrs):
+        attributes = dict(attrs)
+        selector = self._selector_for(tag, attributes.get("id"))
+        if tag not in _VOID_TAGS:
+            self._stack.append(_Element(tag=tag, selector=selector))
+
         if tag in _SKIPPED_TAGS:
             self._skip_depth += 1
             return
         if tag in _BLOCK_TAGS:
             self._end_paragraph()
-        element_id = dict(attrs).get("id")
+        element_id = attributes.get("id")
         if element_id and element_id not in self.anchors:
             # Paragraph text collected so far belongs before this element.
             self._end_paragraph()
@@ -265,23 +312,29 @@ class _Document(HTMLParser):
 
     def handle_startendtag(self, tag, attrs):
         self.handle_starttag(tag, attrs)
-        if tag not in _SKIPPED_TAGS:
+        if tag not in _VOID_TAGS:
             self.handle_endtag(tag)
 
     def handle_endtag(self, tag):
-        if tag in _SKIPPED_TAGS:
-            self._skip_depth = max(self._skip_depth - 1, 0)
-            return
         if tag in _HEADING_TAGS and self._heading_text is not None:
             heading = " ".join("".join(self._heading_text).split())
             self.first_heading = heading or None
             self._heading_text = None
         if tag in _BLOCK_TAGS:
             self._end_paragraph()
+        if tag in _SKIPPED_TAGS:
+            self._skip_depth = max(self._skip_depth - 1, 0)
+        # Pop back to the matching open element; tolerates unclosed children.
+        for depth in range(len(self._stack) - 1, -1, -1):
+            if self._stack[depth].tag == tag:
+                del self._stack[depth:]
+                break
 
     def handle_data(self, data):
         if self._skip_depth:
             return
+        if self._current_selector is None and data.strip():
+            self._current_selector = self._innermost_block_selector()
         self._current.append(data)
         if self._heading_text is not None:
             self._heading_text.append(data)
@@ -293,11 +346,31 @@ class _Document(HTMLParser):
     def title_guess(self, fallback: str) -> str:
         return self.first_heading or fallback
 
+    def _selector_for(self, tag: str, element_id: str | None) -> str:
+        parent = self._stack[-1] if self._stack else None
+        position = 1
+        if parent is not None:
+            position = parent.child_counts.get(tag, 0) + 1
+            parent.child_counts[tag] = position
+        if element_id:
+            escaped = element_id.replace("\\", "\\\\").replace('"', '\\"')
+            return f'[id="{escaped}"]'
+        if parent is None:
+            return tag
+        return f"{parent.selector} > {tag}:nth-of-type({position})"
+
+    def _innermost_block_selector(self) -> str:
+        for element in reversed(self._stack):
+            if element.tag in _BLOCK_TAGS or element.tag == "body":
+                return element.selector
+        return "body"
+
     def _end_paragraph(self):
         paragraph = " ".join("".join(self._current).split())
         if paragraph:
-            self.paragraphs.append(paragraph)
+            self.paragraphs.append((self._current_selector or "body", paragraph))
         self._current = []
+        self._current_selector = None
 
 
 def _read_document(archive: zipfile.ZipFile, href: str) -> _Document:
@@ -346,12 +419,15 @@ def _chapter_starts(toc: list[_TocEntry], documents: list[_Document], spine_inde
     return [by_position[position] for position in sorted(by_position)]
 
 
-def _paragraphs_between(documents: list[_Document], start: _Start, end: _Start | None) -> list[str]:
+def _paragraphs_between(
+    documents: list[_Document], start: _Start, end: _Start | None
+) -> list[tuple[int, str, str]]:
+    """(spine index, css selector, text) of each paragraph from `start` up to `end`."""
     last_spine = end.spine if end else len(documents) - 1
     paragraphs = []
     for spine in range(start.spine, last_spine + 1):
         doc_paragraphs = documents[spine].paragraphs
         first = start.paragraph if spine == start.spine else 0
         stop = end.paragraph if end and spine == end.spine else len(doc_paragraphs)
-        paragraphs.extend(doc_paragraphs[first:stop])
+        paragraphs.extend((spine, selector, text) for selector, text in doc_paragraphs[first:stop])
     return paragraphs

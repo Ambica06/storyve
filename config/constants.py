@@ -8,6 +8,8 @@ DATASET_DIR = DATA_DIR / "dataset"
 CHECKPOINTS_DIR = DATA_DIR / "checkpoints"
 
 DATASET_JSONL_PATH = DATASET_DIR / "dataset.jsonl"
+# One record per scene from EPUB books, with paragraph ranges and Readium locators.
+SCENES_JSONL_PATH = DATASET_DIR / "scenes.jsonl"
 INTRODUCED_CHARACTERS_JSONL_PATH = DATASET_DIR / "introduced_characters.jsonl"
 
 # LLM endpoint

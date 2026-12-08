@@ -1,20 +1,20 @@
 import requests
 import json
 from config.constants import OLLAMA_URL
-from config.settings import MODEL_NAME, TEMPERATURE
+from config.settings import CONTEXT_TOKENS, LLM_TIMEOUT_SECONDS, MODEL_NAME, TEMPERATURE
 
 
 def extract_json(text):
     try:
         return json.loads(text)
-    except:
+    except json.JSONDecodeError:
         start = text.find("{")
         end = text.rfind("}") + 1
 
-        if start != -1 and end != -1:
+        if start != -1 and end > start:
             return json.loads(text[start:end])
 
-        raise Exception("Invalid JSON")
+        raise ValueError("Model response contains no JSON object")
 
 
 def call_llm(prompt):
@@ -24,11 +24,14 @@ def call_llm(prompt):
             "model": MODEL_NAME,
             "prompt": prompt,
             "stream": False,
+            # Makes Ollama constrain the output to valid JSON.
+            "format": "json",
             "options": {
-                "temperature": TEMPERATURE
-            }
+                "temperature": TEMPERATURE,
+                "num_ctx": CONTEXT_TOKENS,
+            },
         },
-        timeout=60
+        timeout=LLM_TIMEOUT_SECONDS,
     )
 
     if response.status_code != 200:

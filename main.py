@@ -6,9 +6,9 @@ from config.constants import RAW_BOOKS_DIR
 def main():
     books = load_books(RAW_BOOKS_DIR)
 
-    for i, (book_id, book_text) in enumerate(books):
+    for i, (book_id, book_path) in enumerate(books):
         print(f"Processing book {i+1}: {book_id}")
-        process_book(book_id, book_text)
+        process_book(book_id, book_path)
 
 
 if __name__ == "__main__":

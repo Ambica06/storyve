@@ -36,7 +36,7 @@ The repo has two largely independent parts that share only a name and a product 
 
 | Path | What it is |
 | --- | --- |
-| `/` (root) | **Python dataset-generation pipeline.** Offline tooling that runs public-domain books through a local LLM to extract "scenes" (characters, setting, action). The output is training/prototyping data for the planned AI image-generation feature. |
+| `/` (root) | **Python scene-extraction pipeline.** Offline tooling that runs public-domain EPUBs through a local LLM to find "scenes" and describe them (characters, setting, action). Each scene is located to exact paragraphs with Readium locators. The output is prototyping data for the planned scene highlighting and AI image generation. |
 | `ui/` | **`storyveApp`, the iOS app** (SwiftUI + SwiftData, Xcode project). The actual product and the main place feature work happens. |
 | `ui/storyveApp/storyve_app_prd.md` | Product spec, including the planned backend API contract for scene analysis and image visualization (not built yet). |
 | `.claude/skills/` | Project skills. `run-ios-app` builds the app and launches it in the Simulator. |
@@ -127,32 +127,60 @@ The pipeline posts to `OLLAMA_URL = "http://localhost:11434/api/generate"` (`con
 
 ### Pipeline flow (`src/pipeline/generate_dataset.py`)
 
-`main.py` processes every `.txt` file in `data/raw_books/`. For each book:
+`main.py` processes every `.epub` and `.txt` in `data/raw_books/` (`load_books`). For each book, `process_book`:
 
-1. `clean_gutenberg_text` (`src/preprocessing/cleaner.py`) strips Project Gutenberg boilerplate outside the `*** START OF` / `*** END OF` markers and normalizes whitespace.
-2. `split_into_chunks` (`src/preprocessing/chunker.py`) splits the text into ~300-word chunks.
-3. Each chunk goes through `scene_extraction_prompt` (`src/llm/prompts.py`) to `call_llm` (`src/llm/client.py`). `call_llm` posts to Ollama and parses the JSON response; if the model wraps the JSON in prose, it falls back to the first `{...}` block.
-4. `is_valid_scene` (`src/validation/validator.py`) requires non-empty `action`, `characters` and `setting`.
-5. `enrich_scene_characters` tracks characters across chunks in `data/dataset/introduced_characters.jsonl`. A character's `static_traits` (age, body type, hair, etc.) are captured once, on first appearance, and reused afterwards; this is what keeps character descriptions consistent across generated scenes. `dynamic_traits` (emotion, pose, action) are re-extracted every time.
-6. Valid records are appended to `data/dataset/dataset.jsonl`.
+1. Splits the book into chapters, each a list of `Paragraph`s:
+   - **EPUB:** `extract_chapters` (`src/ingestion/epub_chapters.py`, see below). Paragraphs carry `href` and `css_selector`.
+   - **Plain text:** `extract_txt_chapters` (`src/ingestion/txt_chapters.py`, see below). Paragraphs have no `href` or `css_selector`, since plain text has no HTML elements to point at.
+2. `split_into_windows` (`src/preprocessing/chunker.py`) groups each chapter's paragraphs into windows of about `WINDOW_TOKENS` (estimated as words × 1.3). Windows break only between paragraphs, and each repeats the previous window's last `OVERLAP_PARAGRAPHS` paragraphs.
+3. `process_window` sends each window to `scene_extraction_prompt` (`src/llm/prompts.py`) with paragraphs numbered `[P12]` and a running summary of the chapter so far.
+   - The model returns `{"summary", "scenes": [...]}`.
+   - Each scene has `start_paragraph`/`end_paragraph`, `continues_after` (still going at the window's last paragraph), and the description fields (characters with static/dynamic traits, setting, action, objects, mood, composition).
+   - The model returns **paragraph numbers, never quoted text**, because small models paraphrase when asked to copy.
+4. `call_llm` (`src/llm/client.py`) posts to Ollama with `format: "json"` and `num_ctx: CONTEXT_TOKENS` (Ollama's default context is far smaller).
+5. `is_valid_scene` (`src/validation/validator.py`) requires integer paragraph numbers inside the window (start ≤ end), a non-empty `action` and a `setting` object. Characters may be empty.
+6. `merge_scenes` (`src/pipeline/scenes.py`) combines, per chapter:
+   - scenes from different windows whose ranges overlap (seen twice in the overlap)
+   - a `continues_after` scene with the scene starting on the next paragraph (split by a window boundary)
+
+   Overlapping scenes from the same window stay separate.
+7. `scene_record` builds each record:
+   - `scene_text` is copied from the book's paragraphs, so it matches exactly.
+   - `locators` holds one Readium locator per paragraph: `href`, `locations.cssSelector`, `text.highlight`. It is empty for `.txt` books.
+   - `extracted_scene` is the model's description.
+   - `characters` holds the characters, enriched by `enrich_scene_characters`.
+8. `enrich_scene_characters` tracks characters in `data/dataset/introduced_characters.jsonl`. A character's `static_traits` (age, body type, hair, etc.) are captured once, on first appearance, and reused afterwards, which keeps descriptions consistent. `dynamic_traits` (emotion, pose, action) are taken fresh every time. The file is shared across all books.
+9. Records are appended to `data/dataset/scenes.jsonl`. `data/dataset/dataset.jsonl` holds output from the earlier `.txt`/300-word-chunk pipeline in a different format, and is no longer written.
+
+### Plain-text chapter extraction (`src/ingestion/txt_chapters.py`)
+
+`extract_txt_chapters(txt_path)` returns the same `Chapter`/`Paragraph` objects as `extract_chapters`.
+- `clean_gutenberg_text` (`src/preprocessing/cleaner.py`) removes the Project Gutenberg header and footer, including the `*** START OF` line itself, but keeps line breaks.
+- Paragraphs are blocks separated by blank lines, whitespace-collapsed. Gutenberg `[Illustration]` placeholders are dropped.
+- A chapter starts at an unindented block of at most 3 lines whose first line begins `CHAPTER`, `BOOK` or `PART` plus a number or Roman numeral. This skips the indented lines of a Gutenberg contents list.
+- Text before the first heading is dropped. A book with no headings becomes one chapter titled after the file.
 
 ### EPUB chapter extraction (`src/ingestion/epub_chapters.py`)
 
-`extract_chapters(epub_path)` returns a list of `Chapter`s (`index`, `title`, `href`, `depth`, `text`) in reading order, using only the standard library.
+`extract_chapters(epub_path)` returns a list of `Chapter`s (`index`, `title`, `href`, `depth`, `paragraphs`, plus a `text` property) in reading order, using only the standard library.
 - Chapters come from the EPUB 3 nav document, falling back to the EPUB 2 NCX, and then to one chapter per spine document.
 - Several chapters in one file are split at their `#fragment` anchors.
 - Front matter before the first TOC entry, non-linear spine items, scripts, styles and image alt text are excluded.
-- Each paragraph is whitespace-collapsed (non-breaking spaces become normal spaces), and paragraphs are joined by a blank line.
-
-It is standalone: `main.py` and `process_book` still read Gutenberg `.txt` files and don't call it yet.
+- Each paragraph is whitespace-collapsed (non-breaking spaces become normal spaces).
+- Each `Paragraph` records `href` (its file) and `css_selector`, which selects the innermost block element its text starts in. The selector is `[id="…"]` when the element has an id, otherwise a `tag:nth-of-type(n)` path from the nearest ancestor with an id (or from `html`). Text split by `<br>` shares one element; the locator's text quote tells the parts apart.
+- These locators haven't been tried in the app's Readium highlighting yet.
 
 ### Checkpointing and resumability
 
-Progress is checkpointed per book in `data/checkpoints/<book_id>.json` (`last_completed_chunk_index`) after every chunk, so `python main.py` can be interrupted and rerun without reprocessing completed chunks or losing `introduced_characters` state. Books can be long, and runs are expected to be interrupted and resumed.
+Progress is checkpointed per book in `data/checkpoints/<book_id>.json` after every window. The checkpoint holds:
+- `last_completed_chapter_index`
+- `in_progress`: the current chapter's index, its next window, the running summary, and the scenes found so far
+
+A chapter's records are written, and `introduced_characters` saved, only after all its windows are done and merged. So `python main.py` can be interrupted and rerun without redoing finished windows. One gap: if a run dies after a chapter's records are appended but before the checkpoint is saved, that chapter's records are written again on resume. Books can be long, and runs are expected to be interrupted and resumed.
 
 - ALWAYS keep the write-to-`.tmp`-then-`rename` pattern for checkpoint and character-tracking writes, so an interruption can't corrupt them.
-- ALWAYS keep the per-chunk checkpoint cadence.
-- `data/` holds inputs and generated output. Don't hand-edit `dataset.jsonl`, `introduced_characters.jsonl` or checkpoints, and don't commit large generated data without asking.
+- ALWAYS keep the per-window checkpoint cadence.
+- `data/` holds inputs and generated output. Don't hand-edit `scenes.jsonl`, `dataset.jsonl`, `introduced_characters.jsonl` or checkpoints, and don't commit large generated data without asking.
 
 There is no test suite for the pipeline. To check a change, run it on a small book with Ollama up, and inspect the new records and checkpoint.
 
