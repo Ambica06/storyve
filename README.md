@@ -44,6 +44,7 @@
   
 - **Series-Wide Continuity**: Characters and locations maintain consistent visuals across multiple books.  
 - **Dark/Light Mode for Visuals**: Match the reading theme.  
+- **More Book File Types (post-MVP)**: The MVP supports EPUB in the app, and EPUB and plain text (`.txt`) in the scene-extraction pipeline. Once the MVP is built, add support for all other book file types (e.g. PDF, MOBI/AZW, DOCX) in both.  
 
 ---
 
